@@ -13,11 +13,13 @@ export function ChatContainer() {
     activeSessionId, 
     messagesBySession, 
     isLoadingMessages,
+    isStreaming,
     loadMessages,
-    sendMessage
+    sendMessage,
+    abortStream
   } = useSessionStore()
 
-  const { loadDocuments, selectedDocumentId, addFileToQueue } = useUploadStore()
+  const { loadDocuments, selectedDocumentId, selectedDocumentIds, documentScope, addFileToQueue } = useUploadStore()
   
   const [input, setInput] = React.useState("")
   const [prevSessionId, setPrevSessionId] = React.useState<string | null>(null)
@@ -120,7 +122,7 @@ export function ChatContainer() {
       textareaRef.current.style.height = "auto"
     }
 
-    await sendMessage(activeSessionId, text, selectedDocumentId)
+    await sendMessage(activeSessionId, text, selectedDocumentId, false, documentScope, selectedDocumentIds)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -166,7 +168,7 @@ export function ChatContainer() {
                   <MessageItem key={msg.message_id} message={msg} />
                 ))}
                 
-                {isLoadingMessages && (
+                {isLoadingMessages && !isStreaming && (
                   <div className="w-full flex justify-start px-4 py-6 md:px-0 group select-text gap-4">
                     <div className="size-8 rounded-lg bg-surface border border-border/50 flex items-center justify-center shrink-0 mt-1 shadow-sm">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-primary animate-pulse"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
@@ -236,10 +238,8 @@ export function ChatContainer() {
                   </span>
                   {isLoadingMessages ? (
                     <Button
-                      onClick={() => {
-                        // Normally this would abort the fetch.
-                        // Mocking behavior to respect "No backend breaking changes"
-                      }}
+                      onClick={abortStream}
+                      title="Stop generating"
                       className="size-8 bg-surface border border-border text-foreground hover:bg-muted rounded-lg cursor-pointer flex items-center justify-center p-0 transition-colors shadow-sm"
                     >
                       <Square className="size-3.5 fill-current" />

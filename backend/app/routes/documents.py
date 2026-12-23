@@ -50,4 +50,7 @@ async def delete_document(
     doc_service: DocumentService = Depends(get_document_service),
     chroma_service: ChromaService = Depends(get_chroma_service)
 ):
-    return doc_service.delete_document(document_id, chroma_service)
+    result = doc_service.delete_document(document_id, chroma_service)
+    from app.services.retrieval_service import RetrievalService
+    RetrievalService.invalidate_cache()
+    return result

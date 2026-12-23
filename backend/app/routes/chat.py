@@ -1,8 +1,11 @@
+import json
 import time
 import logging
 import uuid
+from collections import defaultdict, deque
 from typing import List, Any, Dict
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 
 
 from app.config import Settings, settings, document_filter_context
@@ -24,6 +27,26 @@ from app.models.response_models import (
 logger = logging.getLogger("app.routes.chat")
 router = APIRouter(prefix="/api")
 
+_client_request_windows: Dict[str, deque] = defaultdict(deque)
+
+
+def check_rate_limit(request: Request, app_settings: Settings = Depends(get_settings)) -> None:
+    """Sliding-window per-client rate limiter for chat endpoints."""
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    window = _client_request_windows[client_ip]
+    cutoff = now - 60.0
+    while window and window[0] < cutoff:
+        window.popleft()
+
+    limit = max(1, app_settings.RATE_LIMIT_REQUESTS_PER_MINUTE)
+    if len(window) >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please wait a moment before sending another message.",
+        )
+    window.append(now)
+
 def get_answer_service(settings: Settings = Depends(get_settings)) -> AnswerService:
     """Dependency provider for the answer service."""
     return AnswerService(settings)
@@ -32,6 +55,81 @@ def get_conversation_service(settings: Settings = Depends(get_settings)) -> Conv
     """Dependency provider for the conversation service."""
     return ConversationService(settings)
 
+
+def get_document_service(settings: Settings = Depends(get_settings)) -> DocumentService:
+    """Dependency provider for the document service."""
+    return DocumentService(settings)
+
+
+def resolve_document_scope(
+    payload: AnswerRequest,
+    doc_service: DocumentService,
+    session_doc_filter: str | None = None,
+) -> Dict[str, Any]:
+    """Resolves, deduplicates, and validates single/selected/all/none document scopes."""
+    scope = payload.document_scope
+    raw_ids = list(payload.document_ids or [])
+    single_id = payload.document_id if payload.document_id not in ("all", "None", "", None) else None
+
+    if single_id and single_id not in raw_ids:
+        raw_ids.append(single_id)
+
+    dedup_ids = list(dict.fromkeys(d.strip() for d in raw_ids if d and d.strip() not in ("all", "None", "")))
+
+    if scope == "none":
+        if dedup_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Conflicting document scope: 'none' cannot be combined with document IDs.",
+            )
+        return {"scope": "none", "document_ids": []}
+
+    if scope == "single":
+        if len(dedup_ids) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Document scope 'single' requires exactly one valid document ID.",
+            )
+    elif scope == "selected":
+        if not dedup_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Document scope 'selected' requires at least one document ID.",
+            )
+    elif scope == "all":
+        if dedup_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Conflicting document scope: 'all' cannot be combined with specific document IDs.",
+            )
+        return {"scope": "all", "document_ids": []}
+    else:
+        # Backward-compatible inference when document_scope is omitted
+        if len(dedup_ids) > 1:
+            scope = "selected"
+        elif len(dedup_ids) == 1:
+            scope = "single"
+        elif session_doc_filter and session_doc_filter not in ("all", "None", ""):
+            scope = "single"
+            dedup_ids = [session_doc_filter]
+        else:
+            scope = "all"
+
+    for doc_id in dedup_ids:
+        doc = doc_service.get_document(doc_id)
+        if not doc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Selected document '{doc_id}' was not found.",
+            )
+        if doc.get("status") != "Ready":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Document '{doc.get('original_filename', doc_id)}' is not ready for retrieval (status: {doc.get('status')}).",
+            )
+
+    return {"scope": scope, "document_ids": dedup_ids}
+
 @router.post(
     "/chat",
     response_model=AnswerResponse,
@@ -39,15 +137,18 @@ def get_conversation_service(settings: Settings = Depends(get_settings)) -> Conv
         400: {"model": ErrorResponse, "description": "Validation failed: empty or malformed query"},
         404: {"model": ErrorResponse, "description": "Session not found"},
         500: {"model": ErrorResponse, "description": "Internal server error"},
-        502: {"model": ErrorResponse, "description": "Bad gateway (Gemini API error)"},
+        502: {"model": ErrorResponse, "description": "Bad gateway (Groq API error)"},
+        429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
     },
     summary="Grounded AI Assistant Chat",
     description="Accepts a user question, retrieves context, and returns a grounded response. Supports multi-turn memory if session_id is provided."
 )
 async def chat(
     payload: AnswerRequest,
+    _: None = Depends(check_rate_limit),
     answer_service: AnswerService = Depends(get_answer_service),
-    conversation_service: ConversationService = Depends(get_conversation_service)
+    conversation_service: ConversationService = Depends(get_conversation_service),
+    doc_service: DocumentService = Depends(get_document_service),
 ) -> AnswerResponse:
     """Handles single-turn or multi-turn conversational RAG queries."""
     start_time = time.time()
@@ -74,17 +175,15 @@ async def chat(
         history = history_data["messages"]
         summary = history_data["summary"]
         
-        # Resolve document filter: payload takes precedence over session filter
-        doc_filter = payload.document_id if payload.document_id else history_data["document_filter"]
-        if doc_filter in ("all", "None", "", None):
-            doc_filter = None
+        # Resolve multi-document scope
+        scope_ctx = resolve_document_scope(payload, doc_service, history_data.get("document_filter"))
         
         # Bind document filter context variable for the duration of retrieval
-        token = document_filter_context.set(doc_filter)
+        token = document_filter_context.set(scope_ctx)
         
         try:
-            # Detect follow-up and rewrite query
-            rewritten_query = conversation_service.rewrite_user_query(question, history, summary)
+            # Detect follow-up and rewrite query (only when needed)
+            rewritten_query = await conversation_service.rewrite_user_query(question, history, summary)
             
             # Orchestrate RAG answer generation
             response = await answer_service.generate_grounded_answer(
@@ -148,7 +247,7 @@ async def chat(
                 conversation_service.handle_title_generation(session_id, question)
                 
             # Trigger summarization check
-            conversation_service.handle_summarization_trigger(session_id)
+            await conversation_service.handle_summarization_trigger(session_id)
             
             # Record chat time stats
             DocumentService.record_chat_time(elapsed)
@@ -159,10 +258,8 @@ async def chat(
             document_filter_context.reset(token)
 
     # 2. Backward-compatible Single-turn Flow (Default)
-    single_doc_filter = payload.document_id
-    if single_doc_filter in ("all", "None", "", None):
-        single_doc_filter = None
-    token = document_filter_context.set(single_doc_filter)
+    scope_ctx = resolve_document_scope(payload, doc_service)
+    token = document_filter_context.set(scope_ctx)
     try:
         response = await answer_service.generate_grounded_answer(question)
         elapsed = time.time() - start_time
@@ -170,6 +267,118 @@ async def chat(
         return response
     finally:
         document_filter_context.reset(token)
+
+
+@router.post(
+    "/chat/stream",
+    summary="Streaming Grounded AI Assistant Chat (SSE)",
+    description="Streams grounded RAG answers using Server-Sent Events (metadata, delta, done, error)."
+)
+async def chat_stream(
+    payload: AnswerRequest,
+    _: None = Depends(check_rate_limit),
+    answer_service: AnswerService = Depends(get_answer_service),
+    conversation_service: ConversationService = Depends(get_conversation_service),
+    doc_service: DocumentService = Depends(get_document_service),
+):
+    """Streams single-turn or multi-turn RAG responses via SSE."""
+    start_time = time.time()
+    session_id = payload.session_id
+    question = payload.question.strip()
+
+    if not question:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Question string cannot be empty."
+        )
+
+    history: List[Dict[str, Any]] = []
+    summary: str | None = None
+    session_doc_filter: str | None = None
+
+    if session_id:
+        history_data = conversation_service.load_active_history(session_id)
+        if history_data is None or not conversation_service.repository.get_session(session_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Chat session '{session_id}' not found."
+            )
+        history = history_data["messages"]
+        summary = history_data["summary"]
+        session_doc_filter = history_data.get("document_filter")
+
+    scope_ctx = resolve_document_scope(payload, doc_service, session_doc_filter)
+
+    async def event_generator():
+        token = document_filter_context.set(scope_ctx)
+        try:
+            rewritten_query = (
+                await conversation_service.rewrite_user_query(question, history, summary)
+                if session_id
+                else None
+            )
+
+            async for event in answer_service.stream_grounded_answer(
+                question=question,
+                rewritten_query=rewritten_query,
+                conversation_summary=summary,
+                recent_messages=history if session_id else None,
+            ):
+                if event["type"] == "metadata":
+                    event["session_id"] = session_id
+                elif event["type"] == "done":
+                    event["session_id"] = session_id
+                    if session_id:
+                        user_msg_id = str(uuid.uuid4())
+                        user_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        conversation_service.repository.add_message({
+                            "message_id": user_msg_id,
+                            "session_id": session_id,
+                            "role": "user",
+                            "content": question,
+                            "timestamp": user_ts,
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                            "response_time": 0.0,
+                            "is_summarized": False,
+                            "citations": [],
+                        })
+
+                        assistant_msg_id = str(uuid.uuid4())
+                        assistant_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        elapsed = time.time() - start_time
+                        conversation_service.repository.add_message({
+                            "message_id": assistant_msg_id,
+                            "session_id": session_id,
+                            "role": "assistant",
+                            "content": event["answer"],
+                            "timestamp": assistant_ts,
+                            "prompt_tokens": event.get("prompt_tokens", len(question) // 4),
+                            "completion_tokens": event.get("completion_tokens", len(event["answer"]) // 4),
+                            "response_time": elapsed,
+                            "is_summarized": False,
+                            "citations": event.get("sources", []),
+                        })
+
+                        if len(history) == 0:
+                            conversation_service.handle_title_generation(session_id, question)
+                        await conversation_service.handle_summarization_trigger(session_id)
+
+                    DocumentService.record_chat_time(time.time() - start_time)
+
+                yield f"data: {json.dumps(event)}\n\n"
+        finally:
+            document_filter_context.reset(token)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 # --- Session Management Endpoints ---
 

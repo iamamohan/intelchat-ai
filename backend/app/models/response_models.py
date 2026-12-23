@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Literal
 
 class HealthResponse(BaseModel):
     """Schema for service health check response."""
@@ -99,6 +99,13 @@ class StorageResponse(BaseModel):
 class RetrievalRequest(BaseModel):
     """Request payload schema for semantic search query."""
     query: str = Field(..., description="The query/question string to search for in ChromaDB")
+    document_id: str | None = Field(default=None, description="Optional single document ID filter")
+    document_scope: Literal["single", "selected", "all", "none"] | None = Field(
+        default=None, description="Optional document scope"
+    )
+    document_ids: List[str] | None = Field(
+        default=None, description="Optional list of document IDs for 'selected' scope"
+    )
 
 class RetrievedChunk(BaseModel):
     """Schema for a single retrieved chunk with its similarity score and metadata."""
@@ -160,14 +167,22 @@ class AnswerRequest(BaseModel):
     """Schema for client RAG chat request payload."""
     question: str = Field(..., description="The query/question string to ask the AI assistant")
     document_id: str | None = Field(default=None, description="Optional document ID filter to restrict search")
+    document_scope: Literal["single", "selected", "all", "none"] | None = Field(
+        default=None, description="Document access scope: single, selected, all, or none"
+    )
+    document_ids: List[str] | None = Field(
+        default=None, description="List of document IDs when document_scope is 'selected' or 'single'"
+    )
     session_id: str | None = Field(default=None, description="Optional session ID to continue a conversation")
 
 class AnswerSource(BaseModel):
     """Schema for a source document chunk cited in the answer."""
+    document_id: str | None = Field(default=None, description="Unique identifier for the cited document")
     document_name: str = Field(..., description="Original PDF filename")
     page_number: int = Field(..., description="The source page number (starting at 1)")
     chunk_id: int = Field(..., description="Sequential identifier for the chunk across the document")
     similarity_score: float = Field(..., description="Similarity score of the chunk to the query")
+    excerpt: str | None = Field(default=None, description="Short relevant text excerpt from the cited chunk")
 
 class AnswerResponse(BaseModel):
     """Schema for a grounded bot response containing the generated answer and cited sources.

@@ -1,8 +1,12 @@
+export type DocumentScope = "single" | "selected" | "all" | "none";
+
 export interface Citation {
+  document_id?: string;
   document_name: string;
   page_number: number;
   chunk_id: number;
   similarity_score: number;
+  excerpt?: string;
   snippet_text?: string;
 }
 
@@ -16,6 +20,7 @@ export interface Message {
   completion_tokens?: number;
   response_time?: number;
   citations?: Citation[];
+  isStreaming?: boolean;
 }
 
 export type DocumentStatus = 
@@ -99,4 +104,5 @@ export interface Statistics {
     total_messages: number;
   };
   llm_provider?: string;
+  llm_model?: string;
 }

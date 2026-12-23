@@ -29,7 +29,10 @@ async def upload_file(
 ) -> Any:
     """Handles upload requests, processes them, stores chunks in ChromaDB, and returns a storage status confirmation."""
     try:
-        return await upload_service.upload_file(file)
+        res = await upload_service.upload_file(file)
+        from app.services.retrieval_service import RetrievalService
+        RetrievalService.invalidate_cache()
+        return res
     except HTTPException as e:
         if isinstance(e.detail, dict) and e.detail.get("message") == "Document already exists":
             return JSONResponse(

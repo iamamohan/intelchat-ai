@@ -31,23 +31,40 @@ INTENT_KEYWORDS = {
 }
 
 class RetrievalCache:
-    """In-memory LRU cache with TTL expiration for query retrieval responses."""
+    """In-memory LRU cache with TTL expiration and scope/version isolation for query retrieval responses."""
 
     def __init__(self, max_size: int = 100, ttl_seconds: int = 300):
         self.max_size = max_size
         self.ttl_seconds = ttl_seconds
         self.cache = {}  # key -> (response_val, expiry_time, last_accessed_time)
+        self.version = 1
 
-    def _normalize_key(self, question: str) -> str:
-        """Normalizes query key to prevent whitespace/case mismatches."""
+    def invalidate(self) -> None:
+        self.cache.clear()
+        self.version += 1
+
+    def _normalize_key(
+        self,
+        question: str,
+        scope: str = "all",
+        document_ids: List[str] | None = None,
+    ) -> str:
+        """Normalizes query + document scope key to prevent cross-scope cache pollution."""
         if not question:
             return ""
         q = question.lower().strip()
         q = re.sub(r'[^\w\s]', '', q)
-        return " ".join(q.split())
+        norm_q = " ".join(q.split())
+        ids_part = ",".join(sorted(set(document_ids or [])))
+        return f"v{self.version}|{scope}|{ids_part}|{norm_q}"
 
-    def get(self, question: str) -> RetrievalResponse | None:
-        key = self._normalize_key(question)
+    def get(
+        self,
+        question: str,
+        scope: str = "all",
+        document_ids: List[str] | None = None,
+    ) -> RetrievalResponse | None:
+        key = self._normalize_key(question, scope, document_ids)
         if not key:
             return None
         if key in self.cache:
@@ -55,16 +72,20 @@ class RetrievalCache:
             if time.time() > expiry:
                 del self.cache[key]
                 return None
-            # Update access time for LRU tracking
             self.cache[key] = (val, expiry, time.time())
             return val
         return None
 
-    def set(self, question: str, response: RetrievalResponse) -> None:
-        key = self._normalize_key(question)
+    def set(
+        self,
+        question: str,
+        response: RetrievalResponse,
+        scope: str = "all",
+        document_ids: List[str] | None = None,
+    ) -> None:
+        key = self._normalize_key(question, scope, document_ids)
         if not key:
             return
-        # Evict oldest entry if size is exceeded
         if len(self.cache) >= self.max_size:
             oldest_key = min(self.cache.keys(), key=lambda k: self.cache[k][2])
             del self.cache[oldest_key]
@@ -92,6 +113,12 @@ class RetrievalService:
                 ttl_seconds=settings.CACHE_TTL_SECONDS
             )
         self.cache = RetrievalService._cache_instance
+
+    @classmethod
+    def invalidate_cache(cls) -> None:
+        if cls._cache_instance is not None:
+            cls._cache_instance.invalidate()
+            logger.info("Retrieval cache invalidated.")
 
     def _validate_query(self, query: str) -> str:
         """Validates the input search query according to length constraints."""
@@ -320,28 +347,62 @@ class RetrievalService:
                 
         return compressed_chunks, duplicate_count
 
-    def enforce_context_limits(self, chunks: List[RetrievedChunk]) -> List[RetrievedChunk]:
-        """Enforces MAX_CONTEXT_CHUNKS and MAX_CONTEXT_CHARACTERS constraints strictly."""
-        # 1. Respect count limit
-        chunks_pool = chunks[:self.settings.MAX_CONTEXT_CHUNKS]
-        
-        # 2. Respect character limit (discarding lowest-ranked chunks completely if they exceed the size)
+    def enforce_context_limits(self, chunks: List[RetrievedChunk], max_chunks: int | None = None, max_chars: int | None = None) -> List[RetrievedChunk]:
+        """Enforces chunk count and character budget constraints strictly."""
+        chunk_limit = max_chunks if max_chunks is not None else self.settings.MAX_CONTEXT_CHUNKS
+        char_limit = max_chars if max_chars is not None else self.settings.MAX_CONTEXT_CHARACTERS
+        chunks_pool = chunks[:chunk_limit]
+
         selected_chunks = []
         current_chars = 0
-        
+
         for chunk in chunks_pool:
-            overhead = len(f"--- SOURCE CHUNK {len(selected_chunks) + 1} ---\nDocument: {chunk.document_name} (Page {chunk.page_number})\nContent: \n\n")
+            overhead = len(f"DOCUMENT {len(selected_chunks) + 1}\nName: {chunk.document_name}\nPage: {chunk.page_number}\nContext:\n\n\n")
             chunk_len = len(chunk.text) + overhead
-            
-            if current_chars + chunk_len <= self.settings.MAX_CONTEXT_CHARACTERS:
+
+            if current_chars + chunk_len <= char_limit:
                 selected_chunks.append(chunk)
                 current_chars += chunk_len
             else:
-                logger.info("Context size limit exceeded. Discarding remaining %d chunks completely to maintain integrity.", 
-                            len(chunks_pool) - len(selected_chunks))
+                logger.info("Context size limit (%d chars) reached. Keeping %d chunks.", char_limit, len(selected_chunks))
                 break
-                
+
         return selected_chunks
+
+    @staticmethod
+    def _detect_multi_doc_intent(query: str) -> str:
+        """Detects whether a query needs cross-document comparison, coverage summarization, or standard search."""
+        q = query.lower()
+        if any(p in q for p in ["compare", "comparison", "difference", "differences", "similarities", "versus", " vs ", "both", "between", "contrast", "table"]):
+            return "comparison"
+        if any(p in q for p in ["summarize", "summary", "overview", "key findings", "key takeaways", "all documents", "all uploaded", "combine"]):
+            return "summarization"
+        return "standard"
+
+    def _resolve_effective_scope(
+        self,
+        document_id: str | None = None,
+        document_scope: str | None = None,
+        document_ids: List[str] | None = None,
+    ) -> Tuple[str, List[str]]:
+        from app.config import document_filter_context
+        ctx = document_filter_context.get()
+
+        if document_scope:
+            ids = list(dict.fromkeys(d for d in (document_ids or []) if d and d not in ("all", "None")))
+            return document_scope, ids
+        if document_ids:
+            ids = list(dict.fromkeys(d for d in document_ids if d and d not in ("all", "None")))
+            return ("selected" if len(ids) > 1 else "single"), ids
+        if document_id and document_id not in ("all", "None", ""):
+            return "single", [document_id]
+        if isinstance(ctx, dict):
+            scope = ctx.get("scope", "all")
+            ids = list(dict.fromkeys(d for d in (ctx.get("document_ids") or []) if d and d not in ("all", "None")))
+            return scope, ids
+        if isinstance(ctx, str) and ctx not in ("all", "None", ""):
+            return "single", [ctx]
+        return "all", []
 
     def calculate_context_quality_score(self, chunks: List[RetrievedChunk], initial_chars: int, duplicate_removed: int) -> int:
         """Calculates context quality score between 0 and 100 based on composite metrics."""
@@ -370,20 +431,28 @@ class RetrievalService:
         quality_score = int(sim_score + diversity_score + compression_score + dup_score)
         return max(0, min(100, quality_score))
 
-    async def retrieve_relevant_chunks(self, query: str, document_id: str | None = None) -> RetrievalResponse:
-        """Coordinates retrieval, ranking, diversity filtering, compression, caching, and diagnostics, with optional document filtering."""
+    async def retrieve_relevant_chunks(
+        self,
+        query: str,
+        document_id: str | None = None,
+        document_scope: str | None = None,
+        document_ids: List[str] | None = None,
+    ) -> RetrievalResponse:
+        """Coordinates single-doc and cross-document retrieval, ranking, diversity filtering, compression, and caching."""
         logger.info("Retrieval started. Version: %s", self.RETRIEVAL_VERSION)
         start_time = time.time()
 
-        # 1. Cache Lookup (Bypass cache if document_id filter is applied to prevent caching collision)
-        if self.settings.ENABLE_RETRIEVAL_CACHE and not document_id:
-            cached_resp = self.cache.get(query)
+        scope, target_ids = self._resolve_effective_scope(document_id, document_scope, document_ids)
+
+        # 1. Cache Lookup (isolated by scope + target_ids + cache version)
+        if self.settings.ENABLE_RETRIEVAL_CACHE and scope != "none":
+            cached_resp = self.cache.get(query, scope=scope, document_ids=target_ids)
             if cached_resp:
-                logger.info("Retrieval Cache HIT for query: '%s'", query)
+                logger.info("Retrieval Cache HIT for query: '%s' (scope=%s)", query, scope)
                 if hasattr(cached_resp, "retrieval_time"):
                     cached_resp.retrieval_time = round(time.time() - start_time, 4)
                 return cached_resp
-            logger.info("Retrieval Cache MISS for query: '%s'", query)
+            logger.info("Retrieval Cache MISS for query: '%s' (scope=%s)", query, scope)
 
         # 2. Validate query
         query_stripped = self._validate_query(query)
@@ -413,83 +482,178 @@ class RetrievalService:
                 detail=f"Database connectivity issue: {str(e)}"
             )
 
-        # 4. Sizing Adaptive TOP-K Query Size
+        # 4. Sizing Adaptive TOP-K & Multi-Doc Intent
         question_type = self.prompt_service.classify_question(query_stripped)
+        multi_intent = self._detect_multi_doc_intent(query_stripped)
         adaptive_top_k = self.settings.ADAPTIVE_TOP_K.get(question_type, self.settings.DEFAULT_TOP_K)
-        logger.info("Adaptive TOP-K size determined: %d chunks for type '%s'", adaptive_top_k, question_type)
 
-        # Fetch extra candidates from database to rank and filter them
-        multiplier = getattr(self.settings, "CANDIDATE_MULTIPLIER", 2)
-        candidates_to_retrieve = min(collection_count, adaptive_top_k * multiplier)
+        # Determine eligible document IDs for multi-document balanced retrieval
+        from app.services.document_service import DocumentService
+        ready_docs = [
+            d for d in DocumentService(self.settings).get_all_active_documents()
+            if d.get("status") == "Ready"
+        ]
+        if scope == "selected":
+            eligible_doc_ids = target_ids
+        elif scope == "single":
+            eligible_doc_ids = target_ids
+        else:
+            # In 'all' scope, prioritize docs whose filename is mentioned in the query
+            q_lower = query_stripped.lower()
+            mentioned = [
+                d["document_id"] for d in ready_docs
+                if d.get("original_filename", "").lower().rsplit(".", 1)[0] in q_lower
+            ]
+            eligible_doc_ids = mentioned if mentioned else [d["document_id"] for d in ready_docs[:6]]
 
-        # 5. Query ChromaDB
+        is_multi_doc_balanced = (
+            len(eligible_doc_ids) >= 2
+            and (multi_intent in ("comparison", "summarization") or scope == "selected")
+        )
+
         db_start = time.time()
-        attempt = 1
-        max_attempts = 3
         unique_chunks: List[RetrievedChunk] = []
         raw_candidates_count = 0
         pre_duplicate_removed = 0
-        
+
         try:
             query_embedding = self.embedding_service.generate_query_embedding(query_stripped)
-            while len(unique_chunks) < adaptive_top_k and candidates_to_retrieve <= collection_count and attempt <= max_attempts:
-                logger.info("ChromaDB search started. Attempt %d: Fetching top %d candidate vectors.", attempt, candidates_to_retrieve)
-                search_results = self.chroma_service.query_collection(
-                    query_embedding=query_embedding,
-                    top_k=candidates_to_retrieve,
-                    document_id=document_id
-                )
-                
-                ids = search_results.get("ids", [[]])[0]
-                metadatas = search_results.get("metadatas", [[]])[0]
-                distances = search_results.get("distances", [[]])[0]
-                
-                raw_candidates_count = len(ids)
-                if not ids:
-                    break
-                    
-                seen_texts = set()
-                seen_ids = set()
-                current_unique = []
-                temp_dup = 0
-                
-                for doc_id, metadata, distance in zip(ids, metadatas, distances):
-                    self._validate_metadata(metadata)
-                    
-                    text_key = metadata["text"].strip().lower()
-                    id_key = (metadata["document_id"], int(metadata["chunk_id"]))
-                    if text_key in seen_texts or id_key in seen_ids:
-                        temp_dup += 1
-                        continue
-                    seen_texts.add(text_key)
-                    seen_ids.add(id_key)
-                    
-                    similarity_score = max(0.0, min(1.0, 1.0 - float(distance) / 2.0))
-                    similarity_score = round(similarity_score, 3)
-                    
-                    if similarity_score < self.settings.MIN_SIMILARITY_SCORE:
-                        continue
-                    
-                    chunk = RetrievedChunk(
-                        document_id=metadata["document_id"],
-                        chunk_id=int(metadata["chunk_id"]),
-                        page_number=int(metadata["page_number"]),
-                        document_name=metadata["document_name"],
-                        text=metadata["text"],
-                        character_count=int(metadata["character_count"]),
-                        similarity_score=similarity_score
+            seen_texts = set()
+            seen_ids = set()
+
+            if is_multi_doc_balanced:
+                per_doc_k = 2 if len(eligible_doc_ids) <= 3 else 1
+                for doc_id_item in eligible_doc_ids:
+                    search_results = self.chroma_service.query_collection(
+                        query_embedding=query_embedding,
+                        top_k=per_doc_k * 2,
+                        document_id=doc_id_item,
                     )
-                    current_unique.append(chunk)
-                    
-                unique_chunks = current_unique
-                pre_duplicate_removed = temp_dup
-                
-                if len(unique_chunks) >= adaptive_top_k or candidates_to_retrieve >= collection_count:
-                    break
-                    
-                attempt += 1
-                candidates_to_retrieve = min(collection_count, candidates_to_retrieve * 2)
-                
+                    ids = search_results.get("ids", [[]])[0]
+                    metadatas = search_results.get("metadatas", [[]])[0]
+                    distances = search_results.get("distances", [[]])[0]
+                    raw_candidates_count += len(ids)
+
+                    doc_chunks_added = 0
+                    for _, metadata, distance in zip(ids, metadatas, distances):
+                        self._validate_metadata(metadata)
+                        text_key = metadata["text"].strip().lower()
+                        id_key = (metadata["document_id"], int(metadata["chunk_id"]))
+                        if text_key in seen_texts or id_key in seen_ids:
+                            pre_duplicate_removed += 1
+                            continue
+                        similarity_score = round(max(0.0, min(1.0, 1.0 - float(distance) / 2.0)), 3)
+                        if multi_intent != "summarization" and similarity_score < 0.20:
+                            continue
+                        seen_texts.add(text_key)
+                        seen_ids.add(id_key)
+                        unique_chunks.append(
+                            RetrievedChunk(
+                                document_id=metadata["document_id"],
+                                chunk_id=int(metadata["chunk_id"]),
+                                page_number=int(metadata["page_number"]),
+                                document_name=metadata["document_name"],
+                                text=metadata["text"],
+                                character_count=int(metadata["character_count"]),
+                                similarity_score=similarity_score,
+                            )
+                        )
+                        doc_chunks_added += 1
+                        if doc_chunks_added >= per_doc_k:
+                            break
+
+                    # Coverage-aware fallback for summarization/comparison if semantic hits missed this document
+                    if doc_chunks_added == 0 and multi_intent in ("summarization", "comparison"):
+                        samples = self.chroma_service.get_document_sample_chunks(doc_id_item, limit=per_doc_k)
+                        for metadata in samples:
+                            self._validate_metadata(metadata)
+                            id_key = (metadata["document_id"], int(metadata["chunk_id"]))
+                            if id_key in seen_ids:
+                                continue
+                            seen_ids.add(id_key)
+                            seen_texts.add(metadata["text"].strip().lower())
+                            unique_chunks.append(
+                                RetrievedChunk(
+                                    document_id=metadata["document_id"],
+                                    chunk_id=int(metadata["chunk_id"]),
+                                    page_number=int(metadata["page_number"]),
+                                    document_name=metadata["document_name"],
+                                    text=metadata["text"],
+                                    character_count=int(metadata["character_count"]),
+                                    similarity_score=0.55,
+                                )
+                            )
+            else:
+                multiplier = getattr(self.settings, "CANDIDATE_MULTIPLIER", 2)
+                candidates_to_retrieve = min(collection_count, adaptive_top_k * multiplier)
+                attempt = 1
+                max_attempts = 3
+                while len(unique_chunks) < adaptive_top_k and candidates_to_retrieve <= collection_count and attempt <= max_attempts:
+                    search_results = self.chroma_service.query_collection(
+                        query_embedding=query_embedding,
+                        top_k=candidates_to_retrieve,
+                        document_ids=target_ids if scope in ("single", "selected") else None,
+                    )
+                    ids = search_results.get("ids", [[]])[0]
+                    metadatas = search_results.get("metadatas", [[]])[0]
+                    distances = search_results.get("distances", [[]])[0]
+                    raw_candidates_count = len(ids)
+                    if not ids:
+                        break
+
+                    current_unique = []
+                    temp_dup = 0
+                    s_texts = set()
+                    s_ids = set()
+                    min_sim = 0.25 if multi_intent == "summarization" else self.settings.MIN_SIMILARITY_SCORE
+                    for _, metadata, distance in zip(ids, metadatas, distances):
+                        self._validate_metadata(metadata)
+                        text_key = metadata["text"].strip().lower()
+                        id_key = (metadata["document_id"], int(metadata["chunk_id"]))
+                        if text_key in s_texts or id_key in s_ids:
+                            temp_dup += 1
+                            continue
+                        s_texts.add(text_key)
+                        s_ids.add(id_key)
+
+                        similarity_score = round(max(0.0, min(1.0, 1.0 - float(distance) / 2.0)), 3)
+                        if similarity_score < min_sim:
+                            continue
+                        current_unique.append(
+                            RetrievedChunk(
+                                document_id=metadata["document_id"],
+                                chunk_id=int(metadata["chunk_id"]),
+                                page_number=int(metadata["page_number"]),
+                                document_name=metadata["document_name"],
+                                text=metadata["text"],
+                                character_count=int(metadata["character_count"]),
+                                similarity_score=similarity_score,
+                            )
+                        )
+
+                    unique_chunks = current_unique
+                    pre_duplicate_removed = temp_dup
+                    if len(unique_chunks) >= adaptive_top_k or candidates_to_retrieve >= collection_count:
+                        break
+                    attempt += 1
+                    candidates_to_retrieve = min(collection_count, candidates_to_retrieve * 2)
+
+                # Coverage-aware fallback for single-doc summarization if semantic search returned 0
+                if not unique_chunks and multi_intent == "summarization" and eligible_doc_ids:
+                    for metadata in self.chroma_service.get_document_sample_chunks(eligible_doc_ids[0], limit=3):
+                        self._validate_metadata(metadata)
+                        unique_chunks.append(
+                            RetrievedChunk(
+                                document_id=metadata["document_id"],
+                                chunk_id=int(metadata["chunk_id"]),
+                                page_number=int(metadata["page_number"]),
+                                document_name=metadata["document_name"],
+                                text=metadata["text"],
+                                character_count=int(metadata["character_count"]),
+                                similarity_score=0.55,
+                            )
+                        )
+
         except Exception as e:
             logger.exception("ChromaDB query execution failed")
             raise HTTPException(
@@ -524,8 +688,10 @@ class RetrievalService:
         ranked_chunks = [item[0] for item in scored_candidates]
         ranking_time_elapsed = time.time() - ranking_start
 
-        # 7. Context Diversity Filter
-        if self.settings.ENABLE_DIVERSITY_FILTER:
+        # 7. Context Diversity Filter (preserve balanced multi-doc chunks when comparing/summarizing)
+        if is_multi_doc_balanced:
+            filtered_chunks = ranked_chunks[: max(adaptive_top_k, len(eligible_doc_ids) * 2)]
+        elif self.settings.ENABLE_DIVERSITY_FILTER:
             filtered_chunks = self.apply_diversity_filter(ranked_chunks, adaptive_top_k)
         else:
             filtered_chunks = ranked_chunks[:adaptive_top_k]
@@ -543,18 +709,17 @@ class RetrievalService:
         compression_time_elapsed = time.time() - compression_start
         total_duplicate_removed = pre_duplicate_removed + duplicate_removed
 
-        # 9. Enforce limits (Respect MAX_CONTEXT_CHUNKS and MAX_CONTEXT_CHARACTERS)
-        final_chunks = self.enforce_context_limits(compressed_chunks)
+        # 9. Enforce limits (Expand budget cleanly for multi-document comparisons within 4096 input budget)
+        if is_multi_doc_balanced:
+            final_chunks = self.enforce_context_limits(
+                compressed_chunks,
+                max_chunks=max(4, len(eligible_doc_ids) * 2),
+                max_chars=7500,
+            )
+        else:
+            final_chunks = self.enforce_context_limits(compressed_chunks)
 
-        # Sort and inject document-aware context grouping headers
         final_chunks.sort(key=lambda x: (x.document_name, x.page_number, x.chunk_id))
-        seen_docs = {}
-        doc_counter = 1
-        for chunk in final_chunks:
-            if chunk.document_name not in seen_docs:
-                seen_docs[chunk.document_name] = doc_counter
-                chunk.text = f"===== DOCUMENT =====\n{chunk.document_name}\n\n{chunk.text}"
-                doc_counter += 1
 
         # 10. Diagnostics and Context Quality Score
         final_chars = sum(len(c.text) for c in final_chunks)
@@ -618,9 +783,9 @@ class RetrievalService:
             results=final_chunks
         )
 
-        # 11. Cache response (Only cache global searches, skip filter queries)
-        if self.settings.ENABLE_RETRIEVAL_CACHE and not document_id:
-            self.cache.set(query, response)
+        # 11. Cache response (isolated by scope + target_ids + cache version)
+        if self.settings.ENABLE_RETRIEVAL_CACHE and scope != "none":
+            self.cache.set(query, response, scope=scope, document_ids=target_ids)
 
         # Record retrieval time statistics
         RetrievalService._retrieval_times.append(total_time_elapsed)

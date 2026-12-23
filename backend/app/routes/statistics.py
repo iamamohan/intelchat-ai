@@ -110,6 +110,8 @@ async def get_statistics(doc_service: DocumentService = Depends(get_document_ser
         "average_chat_time_seconds": avg_chat_time,
         "storage_used_mb": total_storage_mb,
         "documents_by_status": status_counts,
-        "chat_analytics": chat_analytics
+        "chat_analytics": chat_analytics,
+        "llm_provider": settings.LLM_PROVIDER.capitalize(),
+        "llm_model": settings.GROQ_MODEL,
     }
 

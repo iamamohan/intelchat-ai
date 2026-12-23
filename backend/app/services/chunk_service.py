@@ -1,13 +1,82 @@
-import os
 import logging
 import time
 from typing import List
-from fastapi import HTTPException, status
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from fastapi import HTTPException
 from app.models.response_models import PDFExtractionResponse, ChunkResponse, Chunk
 from app.config import settings
 
 logger = logging.getLogger("app.services.chunk_service")
+
+
+def _split_text_recursive(
+    text: str,
+    chunk_size: int,
+    chunk_overlap: int,
+    separators: List[str] | None = None,
+) -> List[str]:
+    """Pure-Python recursive character text splitter compatible with LangChain's algorithm.
+
+    Avoids native C/Rust extensions (e.g., uuid_utils) that may be blocked by Windows Application Control.
+    """
+    if separators is None:
+        separators = ["\n\n", "\n", " ", ""]
+
+    if len(text) <= chunk_size:
+        return [text] if text else []
+
+    separator = separators[-1]
+    remaining_separators: List[str] = []
+    for idx, sep in enumerate(separators):
+        if sep == "" or sep in text:
+            separator = sep
+            remaining_separators = separators[idx + 1 :]
+            break
+
+    splits = list(text) if separator == "" else text.split(separator)
+
+    final_chunks: List[str] = []
+    good_splits: List[str] = []
+    sep_len = len(separator)
+
+    def _merge_splits(parts: List[str]) -> List[str]:
+        docs: List[str] = []
+        current: List[str] = []
+        total = 0
+        for part in parts:
+            p_len = len(part)
+            added = p_len + (sep_len if current else 0)
+            if total + added > chunk_size and current:
+                doc = separator.join(current).strip()
+                if doc:
+                    docs.append(doc)
+                while total > chunk_overlap or (total + added > chunk_size and total > 0):
+                    removed = current.pop(0)
+                    total -= len(removed) + (sep_len if current else 0)
+            current.append(part)
+            total += p_len + (sep_len if len(current) > 1 else 0)
+        if current:
+            doc = separator.join(current).strip()
+            if doc:
+                docs.append(doc)
+        return docs
+
+    for s in splits:
+        if len(s) < chunk_size:
+            good_splits.append(s)
+        else:
+            if good_splits:
+                final_chunks.extend(_merge_splits(good_splits))
+                good_splits = []
+            if not remaining_separators:
+                final_chunks.append(s)
+            else:
+                final_chunks.extend(_split_text_recursive(s, chunk_size, chunk_overlap, remaining_separators))
+
+    if good_splits:
+        final_chunks.extend(_merge_splits(good_splits))
+
+    return final_chunks
+
 
 class ChunkService:
     """Service that converts extracted PDF pages into structured text chunks.
@@ -35,12 +104,6 @@ class ChunkService:
                 detail="Document contains no extractable pages."
             )
 
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=self.chunk_size,
-            chunk_overlap=self.chunk_overlap,
-            length_function=len,
-        )
-
         chunks: List[Chunk] = []
         chunk_id_counter = 1
         for page in extraction.pages:
@@ -50,8 +113,7 @@ class ChunkService:
                     f"Page {page.page_number} of '{extraction.filename}' is empty; skipping chunking."
                 )
                 continue
-            # Split the page text into chunks
-            page_chunks = splitter.split_text(page_text)
+            page_chunks = _split_text_recursive(page_text, self.chunk_size, self.chunk_overlap)
             for txt in page_chunks:
                 chunks.append(
                     Chunk(

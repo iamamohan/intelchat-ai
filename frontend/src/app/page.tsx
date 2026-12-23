@@ -1,20 +1,22 @@
 "use client"
 
 import * as React from "react"
-import { useSearchParams } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useSessionStore } from "@/store/useSessionStore"
 import { ChatContainer } from "@/features/chat/components/ChatContainer"
 
 function SessionSync() {
+  const router = useRouter()
   const searchParams = useSearchParams()
   const sessionId = searchParams.get("session")
-  const { setActiveSessionId, activeSessionId } = useSessionStore()
+  const { sessionsLoaded, syncSessionFromUrl } = useSessionStore()
 
   React.useEffect(() => {
-    if (sessionId && sessionId !== activeSessionId) {
-      setActiveSessionId(sessionId)
-    }
-  }, [sessionId, activeSessionId, setActiveSessionId])
+    if (!sessionsLoaded || !sessionId) return
+    syncSessionFromUrl(sessionId, (fallbackId) => {
+      router.replace(fallbackId ? `/?session=${fallbackId}` : "/")
+    })
+  }, [sessionId, sessionsLoaded, syncSessionFromUrl, router])
 
   return null
 }

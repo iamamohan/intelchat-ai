@@ -26,4 +26,9 @@ async def retrieve(
     retrieval_service: RetrievalService = Depends(get_retrieval_service)
 ) -> RetrievalResponse:
     """Handles semantic search queries and returns the matching document chunks."""
-    return await retrieval_service.retrieve_relevant_chunks(payload.query)
+    return await retrieval_service.retrieve_relevant_chunks(
+        payload.query,
+        document_id=payload.document_id,
+        document_scope=payload.document_scope,
+        document_ids=payload.document_ids,
+    )

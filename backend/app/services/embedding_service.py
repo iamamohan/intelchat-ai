@@ -39,7 +39,12 @@ class EmbeddingService:
         try:
             EmbeddingService._model = SentenceTransformer(model_name)
             EmbeddingService._model_name = model_name
-            EmbeddingService._vector_dim = EmbeddingService._model.get_embedding_dimension()
+            dim_fn = getattr(EmbeddingService._model, "get_sentence_embedding_dimension", None) or getattr(
+                EmbeddingService._model, "get_embedding_dimension", None
+            )
+            EmbeddingService._vector_dim = (
+                dim_fn() if callable(dim_fn) else len(EmbeddingService._model.encode("dim"))
+            )
             elapsed = time.time() - start
             logger.info(
                 "Embedding model loaded successfully in %.2f seconds. Model: %s, Dimension: %s",

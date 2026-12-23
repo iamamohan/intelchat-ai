@@ -40,8 +40,8 @@ class ConversationQueryService:
         self.rewrite_successes = 0
         self.total_rewrite_length = 0
 
-    def rewrite_query(self, question: str, history: List[Dict[str, Any]], summary: str | None = None) -> str:
-        """Transforms a follow-up question into a standalone query using Gemini."""
+    async def rewrite_query(self, question: str, history: List[Dict[str, Any]], summary: str | None = None) -> str:
+        """Transforms a follow-up question into a standalone query using the configured Groq LLM."""
         if not self.settings.ENABLE_QUERY_REWRITE:
             logger.info("Query rewriting is disabled. Using original question.")
             return question
@@ -70,7 +70,7 @@ class ConversationQueryService:
         )
 
         try:
-            rewritten = self.llm_service.generate_response(prompt)
+            rewritten = await self.llm_service.generate_response(prompt)
             # Remove any wrapping double/single quotes that LLM sometimes outputs
             rewritten_clean = rewritten.strip().strip('"').strip("'").strip()
             
@@ -85,7 +85,7 @@ class ConversationQueryService:
             self.total_rewrite_length += len(rewritten_clean)
             return rewritten_clean
         except Exception as e:
-            logger.error("Failed to rewrite query using Gemini, fallback to original question. Error: %s", e)
+            logger.error("Failed to rewrite query using Groq, fallback to original question. Error: %s", e)
             return question
 
     def get_rewrite_metrics(self) -> Dict[str, Any]:

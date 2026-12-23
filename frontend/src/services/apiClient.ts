@@ -2,7 +2,7 @@ import axios from "axios"
 
 export const apiClient = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL || "",
-  timeout: 300000, // Increased to 5 minutes for local Ollama processing
+  timeout: 60000, // 60s timeout for cloud API requests
   headers: {
     "Content-Type": "application/json",
   },
@@ -28,7 +28,7 @@ apiClient.interceptors.response.use(
     if (axios.isCancel(error)) {
       console.error(`[API Request Cancelled] ${error.message}`)
     } else if (error.code === 'ECONNABORTED') {
-      console.error(`[API Request Timeout] The request exceeded the 5-minute timeout.`)
+      console.error(`[API Request Timeout] The request exceeded the 60-second timeout.`)
     } else {
       if (error.response?.status !== 404) {
         console.error(`[API Request Failed] Status: ${error.response?.status || 'Unknown'} - ${error.message}`)

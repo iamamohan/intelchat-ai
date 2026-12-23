@@ -142,30 +142,45 @@ class ChromaService:
                 detail=f"Failed to store embeddings: {str(e)}"
             )
 
-    def query_collection(self, query_embedding: List[float], top_k: int, document_id: str | None = None) -> dict:
-        """Queries the ChromaDB collection using a vector embedding and returns top_k results, optionally filtered by document_id."""
+    def query_collection(
+        self,
+        query_embedding: List[float],
+        top_k: int,
+        document_id: str | None = None,
+        document_ids: List[str] | None = None,
+    ) -> dict:
+        """Queries the ChromaDB collection using a vector embedding, optionally filtered by single or multiple document IDs."""
         if ChromaService._collection is None:
             logger.error("ChromaDB query failed: collection not initialized.")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="ChromaDB collection is not initialized."
             )
-            
+
         try:
             from app.config import document_filter_context
-            doc_filter = document_id or document_filter_context.get()
-            
-            # Normalize doc_filter (treating "all", "None", and empty values as None)
-            if doc_filter in ("all", "None", "", None):
-                doc_filter = None
-                
-            where_clause = {"document_id": doc_filter} if doc_filter else None
-            
-            if where_clause:
-                logger.info("ChromaDB query started: fetching top %d results filtered by document_id '%s'.", top_k, doc_filter)
-            else:
-                logger.info("ChromaDB query started: fetching top %d results (global search).", top_k)
-                
+            ctx_val = document_filter_context.get()
+
+            where_clause = None
+            if document_ids:
+                unique_ids = list(dict.fromkeys(d for d in document_ids if d and d not in ("all", "None")))
+                if len(unique_ids) == 1:
+                    where_clause = {"document_id": unique_ids[0]}
+                elif len(unique_ids) > 1:
+                    where_clause = {"document_id": {"$in": unique_ids}}
+            elif document_id and document_id not in ("all", "None", ""):
+                where_clause = {"document_id": document_id}
+            elif isinstance(ctx_val, dict):
+                scope = ctx_val.get("scope", "all")
+                ctx_ids = [d for d in (ctx_val.get("document_ids") or []) if d and d not in ("all", "None")]
+                if scope in ("single", "selected") and len(ctx_ids) == 1:
+                    where_clause = {"document_id": ctx_ids[0]}
+                elif scope == "selected" and len(ctx_ids) > 1:
+                    where_clause = {"document_id": {"$in": ctx_ids}}
+            elif isinstance(ctx_val, str) and ctx_val not in ("all", "None", ""):
+                where_clause = {"document_id": ctx_val}
+
+            logger.info("ChromaDB query started: top_k=%d, where=%s", top_k, where_clause)
             results = ChromaService._collection.query(
                 query_embeddings=[query_embedding],
                 n_results=top_k,
@@ -179,6 +194,22 @@ class ChromaService:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"ChromaDB search failed: {str(e)}"
             )
+
+    def get_document_sample_chunks(self, document_id: str, limit: int = 3) -> List[dict]:
+        """Fetches representative chunks from a specific document for coverage-aware summarization."""
+        if ChromaService._collection is None:
+            return []
+        try:
+            res = ChromaService._collection.get(
+                where={"document_id": document_id},
+                limit=limit,
+                include=["documents", "metadatas"],
+            )
+            metadatas = res.get("metadatas") or []
+            return [m for m in metadatas if isinstance(m, dict)]
+        except Exception as e:
+            logger.warning("Failed to sample chunks for document '%s': %s", document_id, e)
+            return []
 
     def delete_document_vectors(self, document_id: str) -> int:
         """Deletes all vector embeddings associated with a document_id and returns the count of deleted items."""

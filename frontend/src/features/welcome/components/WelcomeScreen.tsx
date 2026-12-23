@@ -2,24 +2,23 @@
 
 import * as React from "react"
 import Image from "next/image"
+import { useRouter } from "next/navigation"
 import { motion } from "framer-motion"
 import { useSessionStore } from "@/store/useSessionStore"
 import { FileText, AlignLeft, HelpCircle } from "lucide-react"
 
 export function WelcomeScreen() {
-  const { createSession, setActiveSessionId, loadSessions, sendMessage } = useSessionStore()
-
-  React.useEffect(() => {
-    loadSessions()
-  }, [loadSessions])
+  const router = useRouter()
+  const { createSession, setActiveSessionId, sendMessage } = useSessionStore()
 
   const handlePromptClick = async (query: string) => {
     try {
       const id = await createSession(query.length > 30 ? query.substring(0, 28) + "..." : query)
       setActiveSessionId(id)
+      router.push(`/?session=${id}`)
       await sendMessage(id, query)
     } catch (err) {
-      console.error(err)
+      console.warn(err)
     }
   }
 

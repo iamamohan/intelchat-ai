@@ -143,7 +143,7 @@ export function StatsDashboard() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-center">
           {[
             { label: "Active Sessions", value: stats.chat_analytics?.total_sessions ?? 0, icon: MessageSquare },
-            { label: "LLM Provider", value: stats.llm_provider ?? "Gemini", icon: Cpu },
+            { label: "LLM Provider", value: stats.llm_provider ?? "Groq", icon: Cpu },
             { label: "Embedding Model", value: "MiniLM-L6", icon: Award },
             { label: "Total Messages", value: stats.chat_analytics?.total_messages ?? 0, icon: Database },
           ].map((item, idx) => {

@@ -1,37 +1,50 @@
 import os
-from pydantic_settings import BaseSettings, SettingsConfigDict
+import contextvars
 from typing import List
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Resolve backend root directory (parent of the app directory)
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV_FILE_PATH = os.path.join(BACKEND_DIR, ".env")
+
 
 class Settings(BaseSettings):
     APP_NAME: str = "AI Knowledge Assistant"
     APP_VERSION: str = "1.0.0"
     UPLOAD_FOLDER: str = "uploads"
     MAX_UPLOAD_SIZE: int = 20971520  # 20MB in bytes
-    CHUNK_SIZE: int = 500  # default chunk size, can be overridden via .env
-    CHUNK_OVERLAP: int = 100  # default chunk overlap, can be overridden via .env
+    CHUNK_SIZE: int = 500
+    CHUNK_OVERLAP: int = 100
+
     # ChromaDB configuration
     CHROMA_DB_PATH: str = "chroma_db"
     CHROMA_COLLECTION: str = "documents"
-    EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"  # can be overridden via .env
-    EMBEDDING_BATCH_SIZE: int = 32  # can be overridden via .env
-    TOP_K_RESULTS: int = 5  # can be overridden via .env
-    MIN_SIMILARITY_SCORE: float = 0.40  # can be overridden via .env
-    CANDIDATE_MULTIPLIER: int = 2  # can be overridden via .env
-    GEMINI_API_KEY: str | None = None  # loaded from .env
-    LLM_PROVIDER: str = "ollama"
-    LLM_MODEL: str = "qwen2.5:7b"
-    ALLOWED_ORIGINS: str = "http://localhost:3000"
-    # LLM Generation parameters
-    TEMPERATURE: float = 0.0
-    TOP_P: float = 0.95
-    TOP_K: int = 40
-    MAX_OUTPUT_TOKENS: int = 1024
+    EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
+    EMBEDDING_BATCH_SIZE: int = 32
+    TOP_K_RESULTS: int = 5
+    MIN_SIMILARITY_SCORE: float = 0.40
+    CANDIDATE_MULTIPLIER: int = 2
 
-    # Sprint 7.6 Retrieval & Compression parameters
+    # Groq Cloud LLM configuration
+    LLM_PROVIDER: str = "groq"
+    GROQ_API_KEY: str | None = None
+    GROQ_MODEL: str = "qwen/qwen3.8-27b"
+    ALLOWED_ORIGINS: str = "http://localhost:3000"
+
+    # LLM Generation & Rate Limit parameters
+    LLM_TEMPERATURE: float = 0.2
+    LLM_MAX_TOKENS: int = 1024
+    LLM_INPUT_TOKEN_BUDGET: int = 4096
+    LLM_TIMEOUT: int = 60
+    LLM_MAX_RETRIES: int = 2
+    TOP_P: float = 0.95
+
+    # Application & Provider Rate Limiting
+    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 20
+    PROVIDER_RPM_LIMIT: int = 10
+    PROVIDER_TPM_LIMIT: int = 8000
+
+    # Retrieval & Compression parameters
     MAX_CONTEXT_CHARACTERS: int = 1500
     MAX_CONTEXT_CHUNKS: int = 2
     ENABLE_CONTEXT_COMPRESSION: bool = True
@@ -41,24 +54,23 @@ class Settings(BaseSettings):
     CACHE_SIZE: int = 100
     CACHE_TTL_SECONDS: int = 300
 
-    # Sprint 8 Document Management configurations
+    # Document Management configurations
     MAX_DOCUMENTS: int = 100
     MAX_TOTAL_STORAGE_MB: float = 500.0
     ENABLE_DOCUMENT_FILTER: bool = True
     ENABLE_DUPLICATE_DETECTION: bool = True
     DOCUMENT_REGISTRY_PATH: str = "document_registry.db"
 
-    # Sprint 9 Conversational Memory & Multi-Turn RAG parameters
-    MAX_HISTORY_MESSAGES: int = 10
-    MAX_HISTORY_TOKENS: int = 2000
+    # Conversational Memory & Multi-Turn RAG parameters
+    MAX_HISTORY_MESSAGES: int = 8
+    MAX_HISTORY_TOKENS: int = 1200
     ENABLE_CONVERSATION_SUMMARIZATION: bool = True
     SUMMARY_TRIGGER_MESSAGES: int = 10
     AUTO_TITLE_GENERATION: bool = True
     ENABLE_QUERY_REWRITE: bool = True
     RESERVED_OUTPUT_TOKENS: int = 1024
-    TOTAL_MODEL_CONTEXT_LIMIT: int = 32768
-    SAFETY_BUFFER_TOKENS: int = 2000
-
+    TOTAL_MODEL_CONTEXT_LIMIT: int = 4096
+    SAFETY_BUFFER_TOKENS: int = 256
 
     # Adaptive TOP_K mapping based on question types
     ADAPTIVE_TOP_K: dict = {
@@ -73,7 +85,7 @@ class Settings(BaseSettings):
         "Working Process": 3,
         "Procedure": 3,
         "Summary": 3,
-        "UNKNOWN": 2
+        "UNKNOWN": 2,
     }
 
     @property
@@ -88,14 +100,19 @@ class Settings(BaseSettings):
             return self.UPLOAD_FOLDER
         return os.path.abspath(os.path.join(BACKEND_DIR, self.UPLOAD_FOLDER))
 
+    @property
+    def has_groq_api_key(self) -> bool:
+        """Returns True if a non-empty GROQ_API_KEY is configured."""
+        return bool(self.GROQ_API_KEY and self.GROQ_API_KEY.strip())
+
     model_config = SettingsConfigDict(
         env_file=ENV_FILE_PATH,
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
     )
+
 
 # Pre-instantiated settings object for easy import
 settings = Settings()
 
-import contextvars
 document_filter_context = contextvars.ContextVar("document_filter_context", default=None)

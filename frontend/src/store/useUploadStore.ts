@@ -1,7 +1,7 @@
 "use client"
 
 import { create } from "zustand"
-import { DocumentFile, DocumentStatus } from "@/types"
+import { DocumentFile, DocumentScope, DocumentStatus } from "@/types"
 import { documentApi } from "@/services/api"
 import { toast } from "sonner"
 
@@ -20,6 +20,8 @@ interface UploadState {
   documents: DocumentFile[];
   isLoading: boolean;
   selectedDocumentId: string | null;
+  selectedDocumentIds: string[];
+  documentScope: DocumentScope;
   
   // Actions
   loadDocuments: () => Promise<void>;
@@ -34,6 +36,15 @@ interface UploadState {
   deleteDocument: (id: string) => Promise<void>;
   setDocuments: (docs: DocumentFile[]) => void;
   setSelectedDocumentId: (id: string | null) => void;
+  toggleDocumentSelection: (id: string) => void;
+  removeSelectedDocument: (id: string) => void;
+  clearDocumentSelection: () => void;
+}
+
+const deriveScope = (ids: string[]): { selectedDocumentId: string | null; documentScope: DocumentScope } => {
+  if (ids.length === 0) return { selectedDocumentId: null, documentScope: "all" }
+  if (ids.length === 1) return { selectedDocumentId: ids[0], documentScope: "single" }
+  return { selectedDocumentId: null, documentScope: "selected" }
 }
 
 export const useUploadStore = create<UploadState>((set, get) => ({
@@ -41,6 +52,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   documents: [],
   isLoading: false,
   selectedDocumentId: null,
+  selectedDocumentIds: [],
+  documentScope: "all",
 
   loadDocuments: async () => {
     set({ isLoading: true })
@@ -158,9 +171,14 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   deleteDocument: async (id) => {
     try {
       await documentApi.deleteDocument(id)
-      set((state) => ({
-        documents: state.documents.filter((d) => d.document_id !== id),
-      }))
+      set((state) => {
+        const nextIds = state.selectedDocumentIds.filter((d) => d !== id)
+        return {
+          documents: state.documents.filter((d) => d.document_id !== id),
+          selectedDocumentIds: nextIds,
+          ...deriveScope(nextIds),
+        }
+      })
     } catch (error) {
       console.error(`Failed to delete document ${id}:`, error)
       toast.error("Failed to delete document from backend")
@@ -168,6 +186,25 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   },
 
   setDocuments: (docs) => set({ documents: docs }),
-  
-  setSelectedDocumentId: (id) => set({ selectedDocumentId: id }),
+
+  setSelectedDocumentId: (id) => {
+    const nextIds = id ? [id] : []
+    set({ selectedDocumentIds: nextIds, ...deriveScope(nextIds) })
+  },
+
+  toggleDocumentSelection: (id) => {
+    const current = get().selectedDocumentIds
+    const exists = current.includes(id)
+    const nextIds = exists ? current.filter((d) => d !== id) : [...current, id]
+    set({ selectedDocumentIds: nextIds, ...deriveScope(nextIds) })
+  },
+
+  removeSelectedDocument: (id) => {
+    const nextIds = get().selectedDocumentIds.filter((d) => d !== id)
+    set({ selectedDocumentIds: nextIds, ...deriveScope(nextIds) })
+  },
+
+  clearDocumentSelection: () => {
+    set({ selectedDocumentIds: [], selectedDocumentId: null, documentScope: "all" })
+  },
 }))

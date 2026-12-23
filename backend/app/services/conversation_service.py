@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 import time
 import logging
@@ -7,17 +8,8 @@ from app.config import Settings, BACKEND_DIR
 from app.services.conversation_repository import ConversationRepository
 from app.services.conversation_query_service import ConversationQueryService
 from app.services.conversation_summary_service import ConversationSummaryService
-from app.services.llm_service import LLMService
 
 logger = logging.getLogger("app.services.conversation_service")
-
-TITLE_PROMPT = """SYSTEM ROLE:
-You are a session title generator. Your task is to generate a concise, professional title (maximum 4 words) based on the user's first question. Do NOT use quotes, punctuation, or preamble. Return ONLY the title.
-
-QUESTION:
-{question}
-
-TITLE:"""
 
 class ConversationService:
     """Service to coordinate session lifecycles, follow-up detection, query rewriting, summaries, and metrics."""
@@ -44,7 +36,6 @@ class ConversationService:
         self.repository = ConversationService._repo_instance
         self.query_service = ConversationQueryService(settings)
         self.summary_service = ConversationSummaryService(settings)
-        self.llm_service = LLMService(settings)
 
     # --- Session CRUD ---
 
@@ -178,21 +169,23 @@ class ConversationService:
             
         return False
 
-    def rewrite_user_query(self, question: str, history: List[Dict[str, Any]], summary: str | None = None) -> str:
-        """Coordinates standalone query generation."""
+    async def rewrite_user_query(self, question: str, history: List[Dict[str, Any]], summary: str | None = None) -> str:
+        """Coordinates standalone query generation, skipping LLM calls for standalone questions."""
         ConversationService._total_queries += 1
+        if not history:
+            return question
+
         is_follow_up = self.is_follow_up_question(question)
-        
-        if is_follow_up or self.settings.ENABLE_QUERY_REWRITE:
-            rewritten = self.query_service.rewrite_query(question, history, summary)
+        if is_follow_up and self.settings.ENABLE_QUERY_REWRITE:
+            rewritten = await self.query_service.rewrite_query(question, history, summary)
             logger.info("Conversation Query Rewrite: Original '%s' -> Standalone '%s'", question, rewritten)
             return rewritten
-            
+
         return question
 
     # --- Summarization Coordination ---
 
-    def handle_summarization_trigger(self, session_id: str) -> None:
+    async def handle_summarization_trigger(self, session_id: str) -> None:
         """Checks if active history exceeds limits, generating and persisting summary if needed."""
         active_history = self.repository.get_session_messages(session_id, include_summarized=False)
         
@@ -211,7 +204,7 @@ class ConversationService:
         
         if self.settings.ENABLE_CONVERSATION_SUMMARIZATION and (exceeds_messages or exceeds_tokens):
             session = self.repository.get_session(session_id)
-            new_summary = self.summary_service.generate_summary(session_id, active_history, session["summary"])
+            new_summary = await self.summary_service.generate_summary(session_id, active_history, session["summary"])
             
             if new_summary:
                 now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -228,30 +221,26 @@ class ConversationService:
     # --- Title Generation ---
 
     def handle_title_generation(self, session_id: str, first_question: str) -> None:
-        """Automatically generates session title on the first user message using the local LLM."""
+        """Generates a concise session title locally from the first user message without an LLM call."""
         if not self.settings.AUTO_TITLE_GENERATION:
             return
-            
+
         session = self.repository.get_session(session_id)
         if not session or session["title"] != "New Chat":
             return
-            
-        try:
-            prompt = TITLE_PROMPT.format(question=first_question)
-            title = self.llm_service.generate_response(prompt)
-            clean_title = title.strip().strip('"').strip("'").strip()
-            
-            if "quota exceeded" in clean_title.lower() or "information notice" in clean_title.lower():
-                logger.warning("Auto-title generation returned quota message. Skipping title update.")
-                return
-                
-            if clean_title:
-                # Limit title length to 5 words
-                clean_title = " ".join(clean_title.split()[:5])
-                self.repository.update_session(session_id, {"title": clean_title})
-                logger.info("Session Title Auto-Generated: '%s' for session %s", clean_title, session_id)
-        except Exception as e:
-            logger.error("Failed to auto-generate session title: %s", e)
+
+        cleaned = re.sub(r"[^\w\s-]", " ", first_question).strip()
+        words = [w for w in cleaned.split() if w]
+        if not words:
+            return
+
+        title = " ".join(words[:5])
+        if len(words) > 5:
+            title = f"{title}..."
+        title = title[:60]
+
+        self.repository.update_session(session_id, {"title": title})
+        logger.info("Session Title Generated Locally: '%s' for session %s", title, session_id)
 
     # --- FTS Search ---
 

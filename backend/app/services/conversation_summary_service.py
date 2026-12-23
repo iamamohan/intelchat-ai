@@ -27,7 +27,7 @@ INPUTS:
 NEW COMBINED SUMMARY:"""
 
 class ConversationSummaryService:
-    """Service to coordinate conversation summarization of older chat history using the local LLM."""
+    """Service to coordinate conversation summarization of older chat history using the Groq LLM."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -54,7 +54,7 @@ class ConversationSummaryService:
         logger.info("Summarization triggered by message count (%d > %d)", msg_count, self.settings.SUMMARY_TRIGGER_MESSAGES)
         return True
 
-    def generate_summary(self, session_id: str, unsummarized_messages: List[Dict[str, Any]], existing_summary: str | None = None) -> str | None:
+    async def generate_summary(self, session_id: str, unsummarized_messages: List[Dict[str, Any]], existing_summary: str | None = None) -> str | None:
         """Summarizes older messages, updates the session's summary, and marks messages as summarized."""
         if not unsummarized_messages:
             return existing_summary
@@ -84,7 +84,7 @@ class ConversationSummaryService:
 
         try:
             logger.info("Calling LLM to summarize %d messages for session %s...", len(messages_to_summarize), session_id)
-            new_summary = self.llm_service.generate_response(prompt)
+            new_summary = await self.llm_service.generate_response(prompt)
             new_summary_clean = new_summary.strip()
             
             if "quota exceeded" in new_summary_clean.lower() or "information notice" in new_summary_clean.lower():

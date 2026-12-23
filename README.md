@@ -1,171 +1,144 @@
 # IntelChat
 
-IntelChat is an AI-powered RAG (Retrieval-Augmented Generation) application that lets users upload PDF documents and ask questions using a local Large Language Model (LLM). It retrieves relevant information from documents and generates accurate, context-aware answers.
+IntelChat is an AI-powered RAG (Retrieval-Augmented Generation) knowledge assistant that lets users upload PDF documents and ask questions using **Groq Cloud API** (`qwen/qwen3.8-27b`). It retrieves relevant document chunks via semantic search and streams accurate, context-aware answers in real time.
 
 ## Features
 
-- Upload and chat with PDF files
-- AI-powered question answering
-- Retrieval-Augmented Generation (RAG)
-- Semantic search with ChromaDB
-- Streaming responses
-- Conversation history
-- Responsive user interface
-- Local AI using Ollama
+- **PDF Upload & Indexing**: Extract text with PyMuPDF, chunk with LangChain Text Splitters, and embed locally with Sentence Transformers.
+- **Groq Cloud LLM Inference**: Powered by `qwen/qwen3.8-27b` via the official `AsyncGroq` SDK—no local LLM weights or Ollama required.
+- **True Real-Time Streaming**: Server-Sent Events (SSE) via `POST /api/chat/stream` with `ReadableStream` progressive rendering and `AbortController` cancellation.
+- **Optimized RAG Pipeline**: Adaptive Top-K retrieval, weighted ranking, diversity filtering, sentence-level compression, and TTL LRU retrieval caching.
+- **Multi-Turn Conversation Memory**: Persistent SQLite storage with FTS5 full-text search, local title generation, and token-budget-aware history trimming.
+- **Rate-Limit & Quota Protection**: Per-client sliding-window rate limiting, shared provider RPM/TPM pacing, and bounded exponential-backoff retries.
+- **Responsive UI**: Dark/Light theme, pinned conversations, document filtering, and statistics dashboard.
 
 ## Tech Stack
 
 **Frontend**
-- Next.js
-- React
-- TypeScript
-- Tailwind CSS
+- Next.js 16 (React 19, TypeScript)
+- Tailwind CSS v4
+- Zustand & TanStack Query
 
 **Backend**
-- FastAPI
-- Python
+- FastAPI & Uvicorn (Python 3.11+)
+- Groq Python SDK (`groq` / `AsyncGroq`)
+- ChromaDB (Vector Database)
+- Sentence Transformers (`all-MiniLM-L6-v2`)
+- PyMuPDF & `langchain-text-splitters`
+- SQLite (Document Registry, Sessions, Messages, FTS5)
 
-**AI & Database**
-- Ollama
-- Qwen 2.5
-- ChromaDB
-- Sentence Transformers
-- SQLite
-
-## Project Structure
+## System Architecture
 
 ```text
-IntelChat/
-├── backend/
-├── frontend/
-├── docs/
-└── README.md
+Next.js Frontend (Vercel)
+   │  POST /api/chat/stream (Fetch + ReadableStream SSE)
+   ▼
+FastAPI Backend (Render / Cloud Container)
+   ├─► RetrievalService ──► SentenceTransformers + ChromaDB
+   ├─► PromptService    ──► Token-budgeted RAG prompt (4,096 input budget)
+   ├─► LLMService       ──► AsyncGroq (qwen/qwen3.8-27b, stream=True)
+   └─► SQLite           ──► Document Registry & Conversation History
 ```
 
-## Workflow
+## Environment Setup
 
-1. Upload a PDF document.
-2. The document is processed and converted into embeddings.
-3. Embeddings are stored in ChromaDB.
-4. Ask questions about the document.
-5. Relevant content is retrieved.
-6. The AI generates an answer based on the retrieved context.
+### 1. Obtain a Groq API Key
 
-## Future Improvements
+1. Sign in at [GroqCloud Console](https://console.groq.com/).
+2. Navigate to **API Keys** and create a new key.
+3. Copy the key (`gsk_...`) and keep it private—never commit it to Git or expose it to the frontend.
 
-- Support multiple documents
-- OCR for scanned PDFs
-- User authentication
-- Cloud deployment
-- Voice support
+### 2. Backend Environment (`backend/.env`)
 
-## Demo
+Copy `backend/.env.example` to `backend/.env` and set your `GROQ_API_KEY`:
 
-<img width="1536" height="1024" alt="image" src="https://github.com/user-attachments/assets/19d101e2-58cf-41ac-b1fa-99268e5235c5" />
+```env
+APP_NAME=AI Knowledge Assistant
+APP_VERSION=1.0.0
+ALLOWED_ORIGINS=http://localhost:3000
 
-  A live demo is currently unavailable because the backend is not deployed yet. You can run the project locally by following the installation instructions        provided   in this repository.
+UPLOAD_FOLDER=uploads
+MAX_UPLOAD_SIZE=20971520
+CHUNK_SIZE=500
+CHUNK_OVERLAP=100
+CHROMA_DB_PATH=chroma_db
+CHROMA_COLLECTION=documents
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 
-### Run Locally
+LLM_PROVIDER=groq
+GROQ_API_KEY=your_groq_api_key_here
+GROQ_MODEL=qwen/qwen3.8-27b
 
-#### 1. Clone the repository
+LLM_TEMPERATURE=0.2
+LLM_MAX_TOKENS=1024
+LLM_INPUT_TOKEN_BUDGET=4096
+LLM_TIMEOUT=60
+LLM_MAX_RETRIES=2
+```
+
+### 3. Frontend Environment (`frontend/.env.local`)
+
+```env
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+```
+
+## Run Locally
+
+### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/iamamohan/intelchat-ai.git
 cd intelchat-ai
 ```
 
-#### 2. Backend Setup
+### 2. Backend Setup
 
 ```bash
 cd backend
-
 python -m venv venv
 ```
 
 Activate the virtual environment:
+- **Windows**: `venv\Scripts\activate`
+- **Linux / macOS**: `source venv/bin/activate`
 
-**Windows**
-
-```bash
-venv\Scripts\activate
-```
-
-**Linux / macOS**
-
-```bash
-source venv/bin/activate
-```
-
-Install the required dependencies:
+Install dependencies and start the server:
 
 ```bash
 pip install -r requirements.txt
-```
-
-Create a `.env` file in the `backend` directory and configure the required environment variables.
-
-Start the backend server:
-
-```bash
 uvicorn app.main:app --reload
 ```
 
-The backend will be available at:
+Backend API will be available at `http://127.0.0.1:8000` (Swagger docs at `/docs`).
 
-```
-http://127.0.0.1:8000
-```
-
-#### 3. Frontend Setup
+### 3. Frontend Setup
 
 Open a new terminal:
 
 ```bash
 cd frontend
-
 npm install
-
 npm run dev
 ```
 
-The frontend will be available at:
+Open **http://localhost:3000** in your browser.
 
-```
-http://localhost:3000
-```
+## Deployment Instructions
 
-#### 4. Start Ollama
+- **Frontend (Vercel)**: Deploy `frontend/` with `NEXT_PUBLIC_API_URL` pointing to your deployed backend URL.
+- **Backend (Render / Cloud VM)**:
+  - Set all environment variables from `backend/.env.example` (including `GROQ_API_KEY` and production `ALLOWED_ORIGINS`).
+  - Attach a **persistent disk** for `chroma_db/`, `uploads/`, and `document_registry.db` so indexed documents and chat history survive restarts.
+  - Provision at least **2 GB RAM** (1 GB+ is consumed by PyTorch, Sentence Transformers, and ChromaDB).
 
-Make sure Ollama is installed and running.
+## Free-Tier Limitations & Privacy
 
-Pull the required model (if not already installed):
-
-```bash
-ollama pull qwen2.5:3b
-```
-
-Start the model:
-
-```bash
-ollama run qwen2.5:3b
-```
-
-#### 5. Use the Application
-
-- Open **http://localhost:3000**
-- Upload a PDF document.
-- Ask questions about the uploaded document.
-- The AI will retrieve relevant information and generate context-aware responses.
+- **Groq Free Tier (`qwen/qwen3.8-27b`)**: 10 Requests/Min (RPM), 100 Requests/Day (RPD), 8,000 Tokens/Min (TPM), 200,000 Tokens/Day (TPD). IntelChat enforces a 4,096-token input budget, 1,024-token output cap, local title generation, and selective query rewriting to stay within these limits.
+- **External Inference & Privacy**: Retrieved document chunks and user questions are sent over HTTPS to the Groq Cloud API for inference. Do not upload confidential or regulated documents unless your Groq plan and data policies permit external processing.
 
 ## Author
 
 **Mohan Kumar**
-
 - GitHub: https://github.com/iamamohan
 - LinkedIn: https://www.linkedin.com/in/mohan-kumar-sa
-- Portfol: https://amohanverse.netlify.app/
-
-
-
-  
-
+- Portfolio: https://amohanverse.netlify.app/

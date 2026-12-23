@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useTheme } from "next-themes"
-import { Sun, Moon, Laptop, Menu, Settings, FileText } from "lucide-react"
+import { Sun, Moon, Laptop, Menu, Settings, FileText, Files, X } from "lucide-react"
 import { useUIStore } from "@/store/useUIStore"
 import { useUploadStore } from "@/store/useUploadStore"
 import { Button } from "@/components/ui/button"
@@ -17,10 +17,10 @@ import {
 export function Header() {
   const { theme, setTheme } = useTheme()
   const { isSidebarOpen, setSidebarOpen, setSettingsOpen } = useUIStore()
-  const { documents, selectedDocumentId } = useUploadStore()
+  const { documents, selectedDocumentIds, removeSelectedDocument, clearDocumentSelection } = useUploadStore()
   const [mounted, setMounted] = React.useState(false)
 
-  const selectedDoc = documents.find(d => d.document_id === selectedDocumentId)
+  const selectedDocs = documents.filter(d => selectedDocumentIds.includes(d.document_id))
 
   React.useEffect(() => {
     const timer = setTimeout(() => setMounted(true), 0)
@@ -47,10 +47,53 @@ export function Header() {
           <span className="font-semibold text-[15px] text-foreground tracking-tight hidden md:inline-block">
             IntelChat
           </span>
-          {selectedDoc && (
-            <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary/10 border border-primary/20 text-[12px] font-medium text-primary select-none max-w-[200px]">
+          {selectedDocs.length === 1 && (
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary/10 border border-primary/20 text-[12px] font-medium text-primary select-none max-w-[240px]">
               <FileText className="size-3.5 shrink-0" />
-              <span className="truncate">{selectedDoc.original_filename}</span>
+              <span className="truncate">{selectedDocs[0].original_filename}</span>
+              <button
+                type="button"
+                onClick={clearDocumentSelection}
+                className="ml-0.5 rounded hover:bg-primary/20 p-0.5 cursor-pointer"
+                aria-label="Clear document selection"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          )}
+          {selectedDocs.length > 1 && (
+            <div className="hidden sm:flex items-center gap-1.5">
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary/10 border border-primary/20 text-[12px] font-medium text-primary hover:bg-primary/15 transition-colors cursor-pointer"
+                    >
+                      <Files className="size-3.5 shrink-0" />
+                      <span>{selectedDocs.length} documents selected</span>
+                    </button>
+                  }
+                />
+                <DropdownMenuContent align="start" className="w-64 bg-surface border-border/80 rounded-xl shadow-md p-1">
+                  {selectedDocs.map(doc => (
+                    <DropdownMenuItem
+                      key={doc.document_id}
+                      onClick={() => removeSelectedDocument(doc.document_id)}
+                      className="flex items-center justify-between gap-2 text-[12px] text-foreground cursor-pointer"
+                    >
+                      <span className="truncate">{doc.original_filename}</span>
+                      <X className="size-3.5 shrink-0 text-muted-foreground hover:text-error" />
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuItem
+                    onClick={clearDocumentSelection}
+                    className="text-[12px] text-muted-foreground hover:text-foreground border-t border-border/50 mt-1 pt-1.5 cursor-pointer justify-center"
+                  >
+                    Clear selection (All Documents)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           )}
         </div>

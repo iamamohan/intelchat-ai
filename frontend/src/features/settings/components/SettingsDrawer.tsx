@@ -6,7 +6,6 @@ import { Moon, Sun, Laptop, Trash2, Settings as SettingsIcon } from "lucide-reac
 import { useUIStore } from "@/store/useUIStore"
 import { useSessionStore } from "@/store/useSessionStore"
 import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/Switch"
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet"
 import { toast } from "sonner"
 
@@ -14,11 +13,6 @@ export function SettingsDrawer() {
   const { theme, setTheme } = useTheme()
   const { settingsOpen, setSettingsOpen } = useUIStore()
   const { sessions, deleteSession } = useSessionStore()
-  
-  // Local state for mocked settings
-  const [model, setModel] = React.useState("qwen2.5:7b")
-  const [temperature, setTemperature] = React.useState(0.2)
-  const [streaming, setStreaming] = React.useState(true)
 
   const handleClearHistory = async () => {
     if (confirm("Are you sure you want to delete all chat conversations? This cannot be undone.")) {
@@ -79,42 +73,18 @@ export function SettingsDrawer() {
           {/* Model */}
           <div className="space-y-4 pt-6 border-t border-border/40">
             <h3 className="text-[14px] font-medium text-foreground">Model Configuration</h3>
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-[13px] text-muted-foreground block">Language Model</label>
-                <select
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="w-full h-10 px-3 bg-card border border-border/60 rounded-lg text-[14px] text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
-                >
-                  <option value="qwen2.5:3b">qwen2.5:3b (Fast)</option>
-                  <option value="qwen2.5:7b">qwen2.5:7b (Recommended)</option>
-                </select>
+            <div className="space-y-3 rounded-lg bg-card/60 border border-border/60 p-3.5 text-[13px]">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Provider</span>
+                <span className="font-medium text-foreground">Groq Cloud API</span>
               </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-[13px] text-muted-foreground">Temperature</label>
-                  <span className="text-[12px] text-foreground font-mono">{temperature.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  value={temperature}
-                  onChange={(e) => setTemperature(parseFloat(e.target.value))}
-                  className="w-full accent-primary h-1 bg-border rounded-lg appearance-none cursor-pointer"
-                />
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Active Model</span>
+                <span className="font-mono text-[12px] text-foreground">qwen/qwen3.8-27b</span>
               </div>
-
-              <div className="pt-2">
-                <Switch
-                  checked={streaming}
-                  onChange={setStreaming}
-                  label="Response Streaming"
-                  className="peer-checked:bg-primary"
-                />
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Response Streaming</span>
+                <span className="font-medium text-primary">Enabled (SSE)</span>
               </div>
             </div>
           </div>

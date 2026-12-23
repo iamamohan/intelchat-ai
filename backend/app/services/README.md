@@ -5,13 +5,12 @@ IntelChat is an AI-powered RAG (Retrieval-Augmented Generation) knowledge assist
 ## Features
 
 - PDF Upload
-- AI Chat
+- AI Chat with True SSE Streaming
 - Conversation Memory
-- Ollama Integration
+- Groq Cloud API Integration (`qwen/qwen3.8-27b`)
 - ChromaDB Vector Search
 - FastAPI Backend
 - Next.js Frontend
-- Streaming Responses
 - Drag & Drop Upload
 - Dark & Light Theme
 
@@ -25,13 +24,13 @@ Frontend
 
 Backend
 - FastAPI
-- Ollama
+- Groq Python SDK (`AsyncGroq`)
 - ChromaDB
 - Sentence Transformers
 - SQLite
 
 LLM
-- Qwen2.5
+- Qwen 3.8 27B (`qwen/qwen3.8-27b` via Groq Cloud)
 
 Embedding Model
 - all-MiniLM-L6-v2

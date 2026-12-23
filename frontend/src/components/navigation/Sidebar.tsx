@@ -21,6 +21,7 @@ import { useSessionStore } from "@/store/useSessionStore"
 import { useUploadStore } from "@/store/useUploadStore"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { DeleteChatModal } from "@/components/modals/DeleteChatModal"
 
 export function Sidebar() {
   const router = useRouter()
@@ -32,7 +33,9 @@ export function Sidebar() {
     createSession, 
     loadSessions,
     deleteSession,
-    updateSession
+    updateSession,
+    isStreaming,
+    abortStream,
   } = useSessionStore()
   const { 
     documents, 
@@ -40,11 +43,14 @@ export function Sidebar() {
     queue, 
     addFileToQueue, 
     deleteDocument, 
-    selectedDocumentId, 
-    setSelectedDocumentId 
+    selectedDocumentIds,
+    toggleDocumentSelection,
+    clearDocumentSelection,
   } = useUploadStore()
 
   const [docsExpanded, setDocsExpanded] = React.useState(true)
+  const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; title: string } | null>(null)
+  const [isDeletingChat, setIsDeletingChat] = React.useState(false)
 
   React.useEffect(() => {
     loadSessions()
@@ -62,11 +68,11 @@ export function Sidebar() {
     try {
       const newId = await createSession("New Chat")
       setActiveSessionId(newId)
-      setSelectedDocumentId(null)
+      clearDocumentSelection()
       router.push(`/?session=${newId}`)
       setTimeout(() => document.getElementById("chat-input")?.focus(), 100)
     } catch (err) {
-      console.error(err)
+      console.warn(err)
     }
   }
 
@@ -79,17 +85,28 @@ export function Sidebar() {
     }
   }
 
-  const handleDeleteSession = async (e: React.MouseEvent, sessionId: string) => {
+  const handleDeleteSession = (e: React.MouseEvent, sessionId: string, sessionTitle: string) => {
     e.preventDefault()
     e.stopPropagation()
-    if (confirm("Are you sure you want to delete this chat session?")) {
-      await deleteSession(sessionId)
-      const nextActive = useSessionStore.getState().activeSessionId
-      if (nextActive) {
-        router.push(`/?session=${nextActive}`)
-      } else {
-        router.push(`/`)
+    setDeleteTarget({ id: sessionId, title: sessionTitle })
+  }
+
+  const handleConfirmDeleteChat = async () => {
+    if (!deleteTarget || isDeletingChat) return
+    setIsDeletingChat(true)
+    const deletingActive = activeSessionId === deleteTarget.id
+    if (deletingActive && isStreaming) {
+      abortStream()
+    }
+    try {
+      await deleteSession(deleteTarget.id)
+      if (deletingActive) {
+        setActiveSessionId(null)
+        router.replace("/")
       }
+      setDeleteTarget(null)
+    } finally {
+      setIsDeletingChat(false)
     }
   }
 
@@ -142,8 +159,9 @@ export function Sidebar() {
                       <Edit2 className="size-3.5" />
                     </button>
                     <button
-                      onClick={(e) => handleDeleteSession(e, session.session_id)}
-                      className="p-1 rounded hover:bg-sidebar text-muted-foreground hover:text-error"
+                      onClick={(e) => handleDeleteSession(e, session.session_id, session.title)}
+                      className="p-1 rounded hover:bg-sidebar text-muted-foreground hover:text-error cursor-pointer"
+                      aria-label={`Delete ${session.title}`}
                     >
                       <Trash2 className="size-3.5" />
                     </button>
@@ -226,19 +244,30 @@ export function Sidebar() {
           
           {docsExpanded && (
             <div className="space-y-0.5">
-              <div
-                onClick={() => setSelectedDocumentId(null)}
-                className={cn(
-                  "flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[14px] transition-all cursor-pointer group",
-                  selectedDocumentId === null
-                    ? "bg-sidebar-accent text-foreground font-medium"
-                    : "text-secondary-foreground hover:bg-sidebar-accent/50 hover:text-foreground"
-                )}
-              >
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="truncate">All Documents</span>
+              <div className="flex items-center justify-between gap-1">
+                <div
+                  onClick={clearDocumentSelection}
+                  className={cn(
+                    "flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[14px] transition-all cursor-pointer group",
+                    selectedDocumentIds.length === 0
+                      ? "bg-sidebar-accent text-foreground font-medium"
+                      : "text-secondary-foreground hover:bg-sidebar-accent/50 hover:text-foreground"
+                  )}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">All Documents</span>
+                  </div>
                 </div>
+                {selectedDocumentIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearDocumentSelection}
+                    className="px-2 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground rounded hover:bg-sidebar-accent/60 cursor-pointer shrink-0"
+                  >
+                    Clear ({selectedDocumentIds.length})
+                  </button>
+                )}
               </div>
 
               {/* Upload Queue */}
@@ -263,12 +292,12 @@ export function Sidebar() {
                 documents.map(doc => {
                   const date = new Date(doc.upload_timestamp)
                   const dateStr = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-                  const isSelected = selectedDocumentId === doc.document_id
+                  const isSelected = selectedDocumentIds.includes(doc.document_id)
                   
                   return (
                     <div 
                       key={doc.document_id} 
-                      onClick={() => setSelectedDocumentId(doc.document_id)}
+                      onClick={() => toggleDocumentSelection(doc.document_id)}
                       className={cn(
                         "flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] transition-all cursor-pointer group",
                         isSelected
@@ -276,7 +305,14 @@ export function Sidebar() {
                           : "text-secondary-foreground hover:bg-sidebar-accent/50 hover:text-foreground"
                       )}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => {}}
+                          aria-label={`Select ${doc.original_filename}`}
+                          className="size-3.5 rounded border-border accent-primary cursor-pointer shrink-0"
+                        />
                         <FileText className={cn("size-3.5 shrink-0", isSelected ? "text-primary" : "text-muted-foreground")} />
                         <span className="truncate" title={doc.original_filename}>{doc.original_filename}</span>
                       </div>
@@ -290,7 +326,6 @@ export function Sidebar() {
                               e.stopPropagation()
                               if (confirm("Delete this document?")) {
                                 await deleteDocument(doc.document_id)
-                                if (isSelected) setSelectedDocumentId(null)
                               }
                             }}
                             className="p-1 rounded hover:bg-sidebar text-muted-foreground hover:text-error"
@@ -319,6 +354,13 @@ export function Sidebar() {
           </div>
         </div>
       </div>
+      <DeleteChatModal
+        open={Boolean(deleteTarget)}
+        sessionTitle={deleteTarget?.title || ""}
+        isDeleting={isDeletingChat}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDeleteChat}
+      />
     </aside>
   )
 }
